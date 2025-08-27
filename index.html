@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Noter - Real-time Lecture Transcription</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"
+    />
+  </head>
+  <body>
+    <div class="container">
+      <header class="header">
+        <h1><i class="fas fa-microphone"></i> Noter</h1>
+        <p>Real-time lecture transcription and note-taking</p>
+      </header>
+
+      <div class="controls">
+        <button id="startBtn" class="btn btn-primary">
+          <i class="fas fa-microphone"></i> Start Recording
+        </button>
+        <button id="stopBtn" class="btn btn-secondary" disabled>
+          <i class="fas fa-stop"></i> Stop Recording
+        </button>
+        <button id="exportBtn" class="btn btn-success">
+          <i class="fas fa-download"></i> Export All PDF
+        </button>
+        <button id="clearBtn" class="btn btn-danger">
+          <i class="fas fa-eraser"></i> Clear Transcription
+        </button>
+        <button id="conversationModeBtn" class="btn btn-info">
+          <i class="fas fa-users"></i> Conversation Mode: ON
+        </button>
+        <button id="clearStorageBtn" class="btn btn-warning">
+          <i class="fas fa-database"></i> Clear Storage
+        </button>
+      </div>
+
+      <div class="status">
+        <div id="statusText" class="status-text">Ready to record</div>
+        <div id="recordingIndicator" class="recording-indicator hidden"></div>
+      </div>
+
+      <div class="transcription-container">
+        <div class="transcription-header">
+          <h2>
+            <span class="live-indicator" id="liveIndicator"></span>
+            Live Transcription
+          </h2>
+          <div class="transcription-stats">
+            <span id="wordCount">0 words</span>
+            <span id="charCount">0 characters</span>
+          </div>
+        </div>
+        <div id="transcriptionText" class="transcription-text">
+          <div class="placeholder">
+            Start recording to see your transcription here...
+          </div>
+        </div>
+      </div>
+
+      <div class="notecards-container">
+        <h2>Notecards</h2>
+        <div id="notecards" class="notecards">
+          <div class="placeholder">
+            Your notecards will appear here as you record...
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script>
+      // Ensure jsPDF is available globally
+      if (
+        typeof window.jsPDF === "undefined" &&
+        typeof window.jspdf !== "undefined"
+      ) {
+        window.jsPDF = window.jspdf.jsPDF;
+      }
+
+      // Fallback if primary CDN fails
+      if (typeof window.jsPDF === "undefined") {
+        console.log("Primary jsPDF CDN failed, trying fallback...");
+        const script = document.createElement("script");
+        script.src = "https://unpkg.com/jspdf@latest/dist/jspdf.umd.min.js";
+        script.onload = function () {
+          if (typeof window.jspdf !== "undefined") {
+            window.jsPDF = window.jspdf.jsPDF;
+            console.log("Fallback jsPDF loaded successfully");
+          }
+        };
+        document.head.appendChild(script);
+      }
+    </script>
+    <script src="script.js"></script>
+  </body>
+</html>
