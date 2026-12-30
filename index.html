@@ -1,105 +1,84 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Noter - Real-time Lecture Transcription</title>
-    <link rel="stylesheet" href="styles.css" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
-    <link
-      rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"
-    />
-  </head>
-  <body>
-    <div class="container">
-      <header class="header">
-        <h1><i class="fas fa-microphone"></i> Noter</h1>
-        <p>Real-time lecture transcription and note-taking</p>
-      </header>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Noter</title>
+  <meta name="description" content="Writes down what people say, line by line, in a notebook. For lectures, meetings and research interviews. Free, and nothing to install.">
+  <meta name="theme-color" content="#4fd6b4">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/shantell-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#paper">Skip to the page</a>
 
-      <div class="controls">
-        <button id="startBtn" class="btn btn-primary">
-          <i class="fas fa-microphone"></i> Start Recording
-        </button>
-        <button id="stopBtn" class="btn btn-secondary" disabled>
-          <i class="fas fa-stop"></i> Stop Recording
-        </button>
-        <button id="exportBtn" class="btn btn-success">
-          <i class="fas fa-download"></i> Export All PDF
-        </button>
-        <button id="clearBtn" class="btn btn-danger">
-          <i class="fas fa-eraser"></i> Clear Transcription
-        </button>
-        <button id="conversationModeBtn" class="btn btn-info">
-          <i class="fas fa-users"></i> Conversation Mode: ON
-        </button>
-        <button id="clearStorageBtn" class="btn btn-warning">
-          <i class="fas fa-database"></i> Clear Storage
-        </button>
-      </div>
-
-      <div class="status">
-        <div id="statusText" class="status-text">Ready to record</div>
-        <div id="recordingIndicator" class="recording-indicator hidden"></div>
-      </div>
-
-      <div class="transcription-container">
-        <div class="transcription-header">
-          <h2>
-            <span class="live-indicator" id="liveIndicator"></span>
-            Live Transcription
-          </h2>
-          <div class="transcription-stats">
-            <span id="wordCount">0 words</span>
-            <span id="charCount">0 characters</span>
-          </div>
-        </div>
-        <div id="transcriptionText" class="transcription-text">
-          <div class="placeholder">
-            Start recording to see your transcription here...
-          </div>
-        </div>
-      </div>
-
-      <div class="notecards-container">
-        <h2>Notecards</h2>
-        <div id="notecards" class="notecards">
-          <div class="placeholder">
-            Your notecards will appear here as you record...
-          </div>
-        </div>
-      </div>
+  <aside class="cover" id="cover" aria-label="Your pages">
+    <div class="cover-head">
+      <h1>Noter</h1>
+      <button class="tab-close" id="closeIndex" type="button">Close</button>
     </div>
+    <button class="new" id="newPage" type="button">New page</button>
+    <label class="search"><span class="sr">Search your pages</span><input id="search" type="search" placeholder="Search your pages" autocomplete="off"></label>
+    <ul class="pages" id="pages"></ul>
+    <p class="test" id="test" hidden><b id="testVersion"></b> <button type="button" id="log">Save test log</button></p>
+    <p class="cover-note">Pages are saved in this browser only. Clearing its data erases them, so download the ones that matter.</p>
+  </aside>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-    <script>
-      // Ensure jsPDF is available globally
-      if (
-        typeof window.jsPDF === "undefined" &&
-        typeof window.jspdf !== "undefined"
-      ) {
-        window.jsPDF = window.jspdf.jsPDF;
-      }
+  <main class="paper" id="paper" tabindex="-1">
+    <header class="page-head">
+      <button class="open-index" id="openIndex" type="button" aria-controls="cover" aria-expanded="false">Pages</button>
+      <div class="actions" id="actions" hidden>
+        <button type="button" id="copy">Copy all</button>
+        <button type="button" id="downloadBtn" popovertarget="downloads">Download</button>
+        <button type="button" id="remove">Delete</button>
+      </div>
+      <input class="title" id="title" aria-label="Page title" placeholder="Name this page" maxlength="120" autocomplete="off">
+      <p class="meta" id="meta"></p>
+    </header>
 
-      // Fallback if primary CDN fails
-      if (typeof window.jsPDF === "undefined") {
-        console.log("Primary jsPDF CDN failed, trying fallback...");
-        const script = document.createElement("script");
-        script.src = "https://unpkg.com/jspdf@latest/dist/jspdf.umd.min.js";
-        script.onload = function () {
-          if (typeof window.jspdf !== "undefined") {
-            window.jsPDF = window.jspdf.jsPDF;
-            console.log("Fallback jsPDF loaded successfully");
-          }
-        };
-        document.head.appendChild(script);
-      }
-    </script>
-    <script src="script.js"></script>
-  </body>
+    <form class="setup" id="setup">
+      <fieldset>
+        <legend>Who’s talking?</legend>
+        <label class="pick"><input type="radio" name="mode" value="one" checked><span><b>One person</b> A lecture, or thinking out loud.</span></label>
+        <label class="pick" id="manyPick"><input type="radio" name="mode" value="many"><span><b>A conversation</b> <span id="manyText">Labels each voice. Good for meetings and interviews.</span></span></label>
+      </fieldset>
+      <div class="fields">
+        <label id="maxField" hidden>People, at most
+          <select id="max"><option value="8">Not sure</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option></select>
+        </label>
+        <label>Language <select id="lang"></select></label>
+      </div>
+      <p><button class="link" id="sample" type="button">Watch it write a sample interview</button></p>
+      <p class="fine" id="privacy"></p>
+    </form>
+
+    <div class="lines" id="lines"></div>
+  </main>
+
+  <div class="bar" id="bar">
+    <button class="follow" id="follow" type="button" hidden>Back to the latest line</button>
+    <div class="bar-in">
+      <button class="record" id="record" type="button"><span class="dot" aria-hidden="true"></span><span id="recordText">Start writing</span></button>
+      <span class="time" id="time" hidden>0:00</span>
+      <span class="status" id="status" role="status"></span>
+    </div>
+  </div>
+
+  <div class="menu" id="downloads" popover>
+    <button type="button" data-get="txt">Text file</button>
+    <button type="button" data-get="csv">Spreadsheet (CSV)</button>
+    <button type="button" data-get="print">Print or save as PDF</button>
+  </div>
+  <div class="menu who-menu" id="whoMenu" popover>
+    <b id="whoAsk">Who said this line?</b>
+    <div id="whoMove"></div>
+    <label>Rename <span id="whoOld"></span> everywhere <input id="whoName" maxlength="40" autocomplete="off"></label>
+    <p>Two people in one line? Click between their words and press Enter.</p>
+  </div>
+  <div class="toast" id="toast" role="status" hidden><span id="toastText"></span> <button type="button" id="toastDo"></button></div>
+
+  <noscript>Noter needs JavaScript to hear you.</noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
 </html>

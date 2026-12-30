@@ -1,148 +1,61 @@
-# Noter - Real-time Lecture Transcription
+# Noter
 
-A modern web application that transcribes lectures in real-time using your microphone and displays them as interactive notecards with PDF export functionality.
+Writes down what people say, line by line, in a lined notebook. For lectures, meetings and research interviews.
 
-## Features
+**Live:** https://aideneichenour.com/Noter/
 
-- 🎤 **Real-time Transcription**: Uses Web Speech API for live microphone transcription
-- 📝 **Interactive Notecards**: Automatically creates notecards from transcribed content
-- 📊 **Live Statistics**: Shows word count and character count in real-time
-- 📄 **PDF Export**: Export all notecards as a professional PDF document
-- ✏️ **Edit & Delete**: Modify or remove individual notecards
-- 🎨 **Modern UI**: Beautiful, responsive design that works on all devices
-- 🔄 **Session Management**: Tracks recording sessions with timestamps
+## What it does
 
-## How to Use
+- Writes as you talk, two or three seconds behind, so words have settled by the time they reach the page.
+- Labels each voice in a conversation. Click a name to move that line to someone else, or to rename that person everywhere.
+- If two people end up in one line, click between their words and press Enter. Backspace at the start of a line joins it to the one above.
+- Click any line to edit it, even while recording. Highlight the ones that matter.
+- Keeps every page in your browser, with search across all of them.
+- Copies the whole page, or downloads it as text, a spreadsheet or a PDF.
 
-### 1. Getting Started
+## Browsers
 
-- Open `index.html` in a modern web browser (Chrome, Edge, or Firefox)
-- Allow microphone permissions when prompted
-- The application will automatically detect if speech recognition is supported
+| | Writes speech | Labels voices |
+| --- | --- | --- |
+| Chrome or Edge on a computer | Yes | Yes |
+| Safari | Yes, less tested | On a Mac, less tested |
+| Phones | Yes | No, because phones rarely let a page use the microphone twice at once |
 
-### 2. Recording
+## How it keeps up
 
-- Click the **"Start Recording"** button to begin transcription
-- Speak clearly into your microphone
-- The app will show live transcription and create notecards automatically
-- Click **"Stop Recording"** when you're done
+Listening and writing are separate jobs. `js/listener.js` keeps the browser's speech recognition running and restarts it if it stalls. `js/hearing.js` follows its changing guesses, holds on to words the browser drops, and passes a word on once it has held still. The page then writes it, and never takes a written line back, though a word can still be corrected in place.
 
-### 3. Managing Notecards
+Browsers stop hearing for a moment whenever speech recognition restarts. In desktop Chrome and Edge, `js/tape.js` keeps up to 40 seconds of sound in memory between the microphone and the recognizer, so whatever was said during a restart is played to the next one. It catches up by skipping silence. If the recognizer goes quiet while someone is talking, the tape rewinds to the last thing it heard.
 
-- Each transcribed segment becomes a notecard
-- Hover over notecards to see edit and delete options
-- Click the edit button (✏️) to modify content
-- Click the delete button (🗑️) to remove notecards
+## How voices are told apart
 
-### 4. Exporting
+Three steps, all on your device:
 
-- Click **"Export PDF"** to generate a professional PDF document
-- The PDF includes all notecards, timestamps, and session statistics
-- Files are automatically downloaded with a timestamped filename
+1. **Where the voice changes.** Once a second, a small neural network looks at the last ten seconds of sound and marks each change of voice. `js/voice-tracker.js` cuts the speech there and at pauses.
+2. **Whose voice it is.** A second network turns each piece into a voiceprint, and similar voiceprints are grouped into people. Groups are worked out again as more is said, so early labels can correct themselves.
+3. **Who said which words.** The browser doesn't say when a word was spoken, and words turn up late. `js/compose.js` measures how late, then lays the words over the pieces in order.
 
-### 5. Clearing Content
+On 14 half-minute recordings of real meetings and calls with one to four people, the first two steps named the right person for about 90% of the time when one person was talking. On 12 made-up, fast back-and-forth conversations it was about 91%. With words from a simulated browser, 77 to 85% of the words in those fast conversations went to the right person, depending on how late the words arrived. The settings were chosen using these same recordings, so expect less elsewhere.
 
-- Use **"Clear All"** to remove all transcription and notecards
-- This action cannot be undone
+It struggles with one-word replies, people talking over each other, similar voices, music, and voices far from the microphone.
 
-## Technical Requirements
+## Privacy
 
-### Browser Compatibility
+Voice labels are worked out on your device, and Noter never saves sound. The short buffer described above is thrown away as it goes. Turning speech into text is done by the browser, and some browsers, including Chrome, send the sound to their own service to do it.
 
-- **Chrome** (recommended) - Full support
-- **Edge** - Full support
-- **Firefox** - Limited support (may require additional setup)
-- **Safari** - Not supported
+## Run it
 
-### Hardware Requirements
-
-- Microphone (built-in or external)
-- Stable internet connection for external libraries
-
-### Permissions
-
-- Microphone access must be granted
-- The app works offline once loaded
-
-## File Structure
+There is no build step, but it needs a web server:
 
 ```
-Noter/
-├── index.html          # Main HTML file
-├── styles.css          # CSS styling
-├── script.js           # JavaScript functionality
-└── README.md           # This file
+python3 -m http.server
 ```
 
-## How It Works
+Then open http://localhost:8000. Run the tests with `npm test` (Node 22 or newer).
 
-### Speech Recognition
+## Credits
 
-- Uses the Web Speech API (`webkitSpeechRecognition`)
-- Continuously listens for speech input
-- Processes both interim and final results
-- Automatically restarts if interrupted
-
-### Notecard System
-
-- Each final transcription segment becomes a notecard
-- Notecards include timestamps and session information
-- Content can be edited or deleted individually
-- Real-time updates as you speak
-
-### PDF Generation
-
-- Uses `html2canvas` to capture notecard layout
-- Uses `jsPDF` for PDF creation
-- Automatically handles page breaks for long content
-- Includes session metadata and statistics
-
-## Troubleshooting
-
-### Microphone Not Working
-
-- Check browser permissions
-- Ensure microphone is not being used by other applications
-- Try refreshing the page
-- Use Chrome or Edge for best compatibility
-
-### Transcription Issues
-
-- Speak clearly and at a normal pace
-- Reduce background noise
-- Check internet connection for external libraries
-- Ensure browser supports Web Speech API
-
-### PDF Export Problems
-
-- Wait for the "Generating PDF..." message to complete
-- Ensure you have sufficient memory for large documents
-- Check browser console for error messages
-
-## Browser Support Notes
-
-- **Chrome/Edge**: Full speech recognition support
-- **Firefox**: May require enabling `media.webspeech.recognition.enable` in about:config
-- **Safari**: No Web Speech API support
-- **Mobile**: Limited support, desktop recommended
-
-## Future Enhancements
-
-- Cloud storage for notecards
-- Multiple language support
-- Audio recording alongside transcription
-- Collaborative note-taking
-- Advanced editing tools
-- Custom notecard templates
-
-## License
-
-This project is open source and available under the MIT License.
-
-## Contributing
-
-Feel free to submit issues, feature requests, or pull requests to improve the application.
-
----
-
-**Note**: This application requires a modern browser with Web Speech API support. For the best experience, use Chrome or Edge on a desktop device.
+- Voice model: [WeSpeaker](https://github.com/wenet-e2e/wespeaker) CAM++ trained on VoxCeleb, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed here to 8-bit weights to make it smaller.
+- Voice change model: [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0), converted by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), MIT. License in `models/turns-LICENSE.txt`.
+- [ONNX Runtime Web](https://onnxruntime.ai), MIT.
+- [Shantell Sans](https://shantellsans.com) and Schibsted Grotesk, SIL Open Font License 1.1.
