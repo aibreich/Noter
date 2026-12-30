@@ -17,9 +17,8 @@ export class Voices {
     }).catch((e) => { this.loading = null; this.worker?.terminate(); throw e; }));
   }
 
-  async start(max) {
+  async start(max, stream) {
     this.timeline = [];
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
     try {
       this.audio = new AudioContext({ sampleRate: 16000 });
       await this.audio.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url));
@@ -27,15 +26,14 @@ export class Voices {
       const { port1, port2 } = new MessageChannel();
       this.worker.postMessage({ type: 'begin', max, port: port2 }, [port2]);
       node.port.postMessage(port1, [port1]);
-      this.audio.createMediaStreamSource(this.stream).connect(node);
+      this.audio.createMediaStreamSource(stream).connect(node);
       this.startedAt = performance.now();
     } catch (e) { this.release(); throw e; }
   }
 
   release() {
-    this.stream?.getTracks().forEach((t) => t.stop());
     this.audio?.close().catch(() => {});
-    this.stream = this.audio = null;
+    this.audio = null;
   }
 
   /** Stops the microphone, then waits for the last few seconds to be worked through. */

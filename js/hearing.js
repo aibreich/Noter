@@ -4,7 +4,7 @@
 // A "slot" is one written position on the page. Once a slot is written it is never taken away:
 // a later correction can change the word in it, but the line can't shrink back or jump.
 const LAG = 500; // speech shows up as a guess roughly this long after it is said
-const STEADY = 1100, SURE = 2200; // how long a word must hold still before it is written, mid-phrase and at the end
+const STEADY = 1700, AFTER = 3, SURE = 2800; // hold still this long with words after it, or this long at the end, to be written
 
 export const splitWords = (s) => s.trim().split(/\s+/).filter(Boolean);
 const bare = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') || s;
@@ -38,15 +38,22 @@ function pairUp(old, now) {
 }
 
 export class Hearing {
-  constructor(start = 0) { this.slots = []; this.written = 0; this.lastAt = start; this.changed = false; }
+  constructor(start = 0) { this.delay = 0; this.tail = []; this.repeat = null; this.slots = []; this.written = 0; this.lastAt = start; this.changed = false; }
 
   /** The browser's latest view of everything not yet settled: words it calls final, then words it is still guessing. */
   update(final, guess, now) {
-    const said = [...final.map((text) => ({ text, final: true })), ...guess.map((text) => ({ text }))];
+    let said = [...final.map((text) => ({ text, final: true })), ...guess.map((text) => ({ text }))];
+    if (this.repeat) { // after a rewind, the first few words may be ones we already have
+      const old = this.repeat, first = said.map((w) => bare(w.text));
+      let k = Math.min(old.length, first.length);
+      while (k && !(old.slice(-k).every((w, n) => w === first[n]) && (k > 1 || first[0].length > 3))) k--;
+      said = said.slice(k);
+      if (final.length) this.repeat = null;
+    }
     const old = this.slots, out = [];
     let i = 0, j = 0;
     for (const [a, b] of [...pairUp(old, said), [old.length, said.length]]) {
-      this.gap(old.slice(i, a), said.slice(j, b), a === old.length, now, final.length > 0 && !guess.length, out);
+      this.gap(old.slice(i, a), said.slice(j, b), a === old.length, now, final.length > 0 && !guess.length, out, said[b]?.final);
       if (a < old.length) { this.set(old[a], said[b].text, now); old[a].final = said[b].final; out.push(old[a]); }
       i = a + 1; j = b + 1;
     }
@@ -57,16 +64,18 @@ export class Hearing {
   }
 
   /** Words between two matches: heard before (o) and heard now (x). */
-  gap(o, x, atEnd, now, closing, out) {
+  gap(o, x, atEnd, now, closing, out, settled) {
     const wrote = o.some((s) => s.written);
     if (!o.length) return this.add(x, now, out);
     if (!x.length) {
       // A phrase that ends a word or two shorter is a correction. Anything longer was dropped, so keep it.
       if (o.length >= (closing || !atEnd ? 3 : 1)) out.push(...o);
-      else out.push(...o.filter((s) => s.written));
+      else for (const s of o) if (s.written) { if (settled) this.set(s, '', now); out.push(s); } // the final version left it out
       return;
     }
-    const same = closeness(o.map((s) => bare(s.text)).join(''), x.map((w) => bare(w.text)).join('')) >= 0.4;
+    // The final version knows best, unless it is so short that words must have been dropped.
+    const sure = x.every((w) => w.final) && x.length >= o.length * 0.6;
+    const same = sure || closeness(o.map((s) => bare(s.text)).join(''), x.map((w) => bare(w.text)).join('')) >= 0.4;
     if (!same && (wrote || o.length >= 4)) { out.push(...o); this.add(x, now, out); return; }
     if (!wrote) { this.add(x, now, out, o[0].at); return; }
     // Correct words that are already written without changing how many places they take up.
@@ -78,7 +87,7 @@ export class Hearing {
   }
 
   add(words, now, out, from) {
-    const end = Math.max(now - LAG, this.lastAt), n = words.length;
+    const end = Math.max(now - LAG - this.delay, this.lastAt), n = words.length;
     const start = from ?? Math.max(out.at(-1)?.at ?? this.lastAt, end - n * 330);
     words.forEach((w, k) => out.push({ text: w.text, final: w.final, at: start + ((end - start) * (k + 1)) / n, since: now }));
   }
@@ -93,18 +102,20 @@ export class Hearing {
     let n = 0;
     while (n < this.slots.length) {
       const s = this.slots[n], held = now - s.since;
-      if (!(all || s.final || s.written || held >= SURE || (held >= STEADY && n < this.slots.length - 2))) break;
+      if (!(all || s.final || s.written || held >= SURE || (held >= STEADY && n < this.slots.length - AFTER))) break;
       n++;
     }
     const fresh = this.slots.slice(0, n).some((s) => !s.written);
-    if (!fresh && !this.changed) return null;
+    const news = fresh || this.changed;
     this.changed = false;
     const ready = this.slots.slice(0, n).map((s) => { s.written = true; return { text: s.text, at: s.at }; }), from = this.written;
     // Settled words can't change any more, so let go of them.
     let done = 0; while (done < n && (all || this.slots[done].final)) done++;
-    if (done) this.lastAt = this.slots[done - 1].at;
+    if (done) { this.lastAt = this.slots[done - 1].at; this.tail = [...this.tail, ...this.slots.slice(0, done).flatMap((s) => splitWords(s.text).map(bare))].slice(-8); }
     this.slots.splice(0, done); this.written += done;
-    return { from, words: ready };
+    return news ? { from, words: ready } : null;
   }
+  /** The sound is about to be replayed from a little earlier. */
+  rewound() { this.repeat = this.tail; }
   get waiting() { return this.slots.filter((s) => !s.written).length; }
 }

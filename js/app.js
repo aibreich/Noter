@@ -3,6 +3,8 @@ import { Listener, splitWords } from './listener.js';
 import { Voices } from './voices.js';
 import { compose, label } from './compose.js';
 import { asText, asCsv, download, fileName, heading, nameOf } from './export.js';
+import { Tape } from './tape.js';
+import { VERSION } from './version.js';
 import { SAMPLE } from './sample.js';
 
 const $ = (id) => document.getElementById(id);
@@ -211,7 +213,6 @@ function prune() {
 }
 
 /* ---------- Recording ---------- */
-let lastTrace; // what the browser reported, kept in memory for troubleshooting
 const elapsed = () => ((session.endedAt ?? performance.now()) - session.origin) / 1000;
 
 function recompose() {
@@ -254,30 +255,40 @@ async function start() {
   page.many = many;
   begin({});
   const s = session;
+  say('Waiting for the microphone');
+  if (many || Tape.supported()) {
+    try {
+      s.mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    } catch (e) {
+      if (session === s && (e.name === 'NotAllowedError' || e.name === 'NotFoundError')) { fatal(e.name === 'NotFoundError' ? 'audio-capture' : 'not-allowed'); return; }
+    }
+    if (session === s && s.mic && Tape.supported()) { s.tape = new Tape(); try { await s.tape.open(s.mic); } catch { s.tape.close(); s.tape = null; } }
+    if (session !== s) { letGo(s); return; }
+    s.origin = performance.now();
+  }
   if (many) {
-    say('Waiting for the microphone');
     // The voice model loads while the writing starts. Sound waits in line until it’s ready, then labels catch up.
     const lost = () => { if (session === s && !s.lost) { s.lost = true; toast('Voice labels aren’t working. Noter is still writing.'); } };
     voices.onerror = lost;
     try {
       voices.load().then(() => { s.ready = true; if (session === s && !s.stopping) say('Listening and labeling voices'); }, lost);
-      await voices.start(prefs.max);
+      if (!s.mic) throw new Error('no microphone stream');
+      await voices.start(prefs.max, s.mic);
       if (session !== s) { voices.release(); return; }
       s.voices = true; s.origin = voices.startedAt; s.timeline = () => voices.timeline;
       voices.onchange = () => session === s && recompose();
     } catch (e) {
       if (session !== s) return;
-      if (e.name === 'NotAllowedError' || e.name === 'NotFoundError') { fatal(e.name === 'NotFoundError' ? 'audio-capture' : 'not-allowed'); return; }
       s.origin = performance.now(); lost();
     }
   }
-  s.listener = new Listener({ lang: prefs.lang, on: {
+  s.listener = new Listener({ lang: prefs.lang, tape: s.tape, on: {
     write: (from, words) => session === s && put(from, words), hearing: (x) => session === s && hearing(x), fatal,
     state: (x) => { if (session === s && !s.stopping) say(x === 'listening' ? (s.ready ? 'Listening and labeling voices' : s.voices && !s.lost ? 'Listening. Voice labels will catch up.' : 'Listening') : x === 'offline' ? 'No connection. Trying again.' : 'Reconnecting'); },
   } });
-  say('Waiting for the microphone');
   s.listener.start(); awake();
 }
+function letGo(s) { s.tape?.close(); s.mic?.getTracks().forEach((t) => t.stop()); }
 function fatal(code) { const text = PROBLEMS[code] || 'Something stopped the microphone. Try again.'; finish(text); }
 async function stop() {
   const s = session; if (!s || s.stopping) return;
@@ -291,9 +302,11 @@ function finish(message) {
   const s = session; if (!s) return;
   clearInterval(s.tick); clearTimeout(s.play);
   if (s.voices) voices.release();
+  letGo(s);
   page.seconds = Math.round(s.base + elapsed());
   const wrote = s.words.length > 0;
-  lastTrace = s.listener?.trace; session = null;
+  if (s.listener) keepLog(s);
+  session = null;
   page.lines = page.lines.filter((l) => l.text.trim()).map(({ from, to, locked, held, before, ...l }) => l);
   if (!page.lines.length) page.seconds = 0;
   if (store.get(page.id)) save(true);
@@ -355,6 +368,21 @@ function setUp() {
   if (!Listener.supported()) say('This browser can’t turn speech into text. Open Noter in Chrome, Edge or Safari.');
 }
 
+/* ---------- Testing on your own computer ---------- */
+const testing = location.hostname === 'localhost', LOG = 'noter.testlog';
+function keepLog(s) {
+  if (!testing) return;
+  try { localStorage.setItem(LOG, JSON.stringify({ version: VERSION, when: new Date().toISOString(), browser: navigator.userAgent, tape: !!s.listener.tape, labels: !!s.voices, events: s.listener.trace })); } catch { /* no room */ }
+}
+if (testing) {
+  $('test').hidden = false; $('testVersion').textContent = 'Test version ' + VERSION;
+  $('log').onclick = () => { if (session?.listener) keepLog(session); const x = localStorage.getItem(LOG); x ? download('noter-test-log.json', 'application/json', x) : toast('Record something first, then save the log.'); };
+  setInterval(() => session?.listener && keepLog(session), 5000);
+  // Never keep testing an old copy: reload when the files have changed.
+  const check = async () => { try { const t = await (await fetch('js/version.js?' + Date.now(), { cache: 'no-store' })).text(); if (!session && t.includes('VERSION') && !t.includes(`'${VERSION}'`)) location.reload(); } catch { /* server closed */ } };
+  addEventListener('focus', check); check();
+}
+
 /* ---------- Buttons ---------- */
 $('setup').onsubmit = (e) => e.preventDefault();
 $('record').onclick = () => (session ? (session.sample ? finish('') : stop()) : start());
@@ -372,7 +400,6 @@ $('downloads').onclick = (e) => {
   const kind = e.target.dataset.get; if (!kind) return; $('downloads').hidePopover();
   if (kind === 'txt') download(fileName(page, 'txt'), 'text/plain', asText(page));
   if (kind === 'csv') download(fileName(page, 'csv'), 'text/csv', asCsv(page));
-  if (kind === 'log') download('noter-test-log.json', 'application/json', JSON.stringify({ browser: navigator.userAgent, events: lastTrace || [] }));
   if (kind === 'print') { const t = document.title; document.title = heading(page); window.print(); document.title = t; }
 };
 $('remove').onclick = () => {
@@ -380,6 +407,5 @@ $('remove').onclick = () => {
   toast(`Deleted “${heading(gone)}”.`, 'Undo', () => { store.pages.splice(at, 0, gone); save(true); if (!session) open(gone.id); else renderPages(); });
 };
 
-if (location.hostname === 'localhost') $('log').hidden = false; // for testing: a record of what the browser heard
 setUp(); render(); renderPages();
 if (store.pages.length) save();

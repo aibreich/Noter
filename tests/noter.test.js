@@ -18,19 +18,20 @@ class Fake {
   say(...rs) { this.results = [...this.results.filter((r) => r.isFinal), ...rs.map(([transcript, isFinal]) => Object.assign([{ transcript }], { isFinal: !!isFinal }))]; this.onresult({ resultIndex: 0, results: this.results }); }
 }
 /** A listener on a hand-wound clock, writing to a page that records every version of itself. */
-function rig() {
+function rig(extra = {}) {
   Fake.all = []; let t = 0; const page = [], versions = [], states = [], fatals = [];
-  const l = new Listener({ lang: 'en-US', Recognition: Fake, android: false, now: () => t, on: { hearing() {}, state: (s) => states.push(s), fatal: (c) => fatals.push(c),
+  const l = new Listener({ lang: 'en-US', Recognition: Fake, android: false, ...extra, now: () => t, on: { hearing() {}, state: (s) => states.push(s), fatal: (c) => fatals.push(c),
     write: (from, words) => { assert.ok(from <= page.length, 'no holes'); assert.ok(from + words.length >= page.length, 'the page never shrinks'); page.splice(from, page.length, ...words); versions.push(page.map((w) => w.text).join(' ')); } } });
   l.start(); clearInterval(l.clock);
   return { l, page, versions, states, fatals, rec: () => Fake.all.at(-1), text: () => page.map((w) => w.text).filter(Boolean).join(' '),
     pass: (ms) => { for (let k = 0; k < ms; k += 100) { t += 100; l.tick(); } } };
 }
 
+const fakeTape = () => { const calls = []; return { calls, delay: 0, spoken: 0, track: {}, play: () => calls.push('play'), hold: () => calls.push('hold'), rewind: () => calls.push('rewind'), freeze() {}, close() {} }; };
 test('the writer waits until words hold still', () => {
   const r = rig(); r.rec().say(['I went']); assert.equal(r.text(), '');
   r.pass(300); r.rec().say(['I want to the store']); r.pass(400); assert.equal(r.text(), '');
-  r.rec().say(['I went to the store before work today']); r.pass(1300); assert.match(r.text(), /^I went to the store/);
+  r.rec().say(['I went to the store before work today']); r.pass(1900); assert.match(r.text(), /^I went to the store/);
 });
 test('a guess the browser silently drops is still written', () => {
   const r = rig(); r.rec().say(['we should move the launch to next spring']); r.pass(500);
@@ -51,7 +52,7 @@ test('a phrase split into two results is not written twice', () => {
   assert.equal(r.text(), 'the first part of it and then the second part of it');
 });
 test('corrections change words in place', () => {
-  const r = rig(); r.rec().say(['put it in the card and check out now please']); r.pass(1500);
+  const r = rig(); r.rec().say(['put it in the card and check out now please']); r.pass(2500);
   r.rec().say(['put it in the cart and check out now please', true]); r.pass(200); assert.equal(r.text(), 'put it in the cart and check out now please');
 });
 test('a misheard phrase is replaced, not doubled', () => {
@@ -64,8 +65,8 @@ test('a stalled browser is restarted and nothing is lost', async () => {
   r.rec().say(['but we carry on', true]); r.pass(200); assert.equal(r.text(), 'this guess never gets finished but we carry on');
 });
 test('a very long phrase is settled at the next pause', async () => {
-  const r = rig(), long = Array.from({ length: 60 }, (_, i) => 'word' + String.fromCharCode(97 + (i % 26)) + i).join(' ');
-  r.rec().say([long]); r.rec().last = long; r.pass(900); await wait(20); assert.equal(Fake.all.length, 2); assert.equal(r.text(), long);
+  const r = rig({ tape: fakeTape() }), long = Array.from({ length: 70 }, (_, i) => 'word' + String.fromCharCode(97 + (i % 26)) + i).join(' ');
+  r.rec().say([long]); r.rec().last = long; r.pass(1100); await wait(20); assert.equal(Fake.all.length, 2); assert.equal(r.text(), long);
 });
 test('messy live guessing: every word arrives and the page never jumps back', () => {
   const words = 'so the main thing we learned is that people do not trust the timer because it changes while they are still shopping and nobody tells them why'.split(' ');
@@ -81,6 +82,21 @@ test('messy live guessing: every word arrives and the page never jumps back', ()
     r.rec().say([words.slice(from).join(' '), true]); r.pass(3000);
     assert.equal(r.text(), words.join(' '), 'seed ' + seed);
   }
+});
+test('a final version can overrule words already written', () => {
+  const r = rig(); r.rec().say(['she said the bored was a gain two late for it']); r.pass(3500);
+  r.rec().say(['she said the board was again too late for it', true]); r.pass(200); assert.equal(r.text(), 'she said the board was again too late for it');
+});
+test('with a tape, a browser that goes deaf is restarted, rewound, and does not repeat itself', async () => {
+  const tape = fakeTape(), r = rig({ tape }); r.rec().say(['we begin with the budget', true]);
+  for (let k = 0; k < 40; k++) { tape.spoken += 100; r.pass(100); }
+  assert.ok(Fake.all[0].stopped); await wait(20); assert.equal(Fake.all.length, 2); assert.ok(tape.calls.includes('rewind')); assert.equal(tape.calls.at(-1), 'play');
+  r.rec().say(['the budget and']); r.pass(200); r.rec().say(['the budget and then the hiring plan', true]); r.pass(200);
+  assert.equal(r.text(), 'we begin with the budget and then the hiring plan');
+});
+test('a browser that refuses the tape falls back to the microphone', async () => {
+  const r = rig({ tape: fakeTape() }); r.rec().onerror({ error: 'audio-capture' }); r.rec().onend(); await wait(300);
+  assert.equal(r.l.tape, null); assert.equal(Fake.all.length, 2); assert.deepEqual(r.fatals, []);
 });
 test('words that arrive after pressing stop are kept', async () => {
   const r = rig(); r.rec().say(['one two', true]); r.rec().last = 'three four'; await r.l.stop(); assert.equal(r.text(), 'one two three four');

@@ -5,14 +5,14 @@ export { splitWords };
 
 const FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported']);
 const STUCK = 5000; // a guess left hanging this long means the browser has stalled
-const LONG = 45, BREATH = 700; // after this many unsettled words, start fresh at the next short pause
-const SILENT = 20000; // no news at all: probably silence, but a fresh start costs little and rescues a dead session
+const DEAF = 3000; // or this much speech going in with nothing coming back
+const LONG = 60, BREATH = 900; // after this many unsettled words, start fresh at the next short pause
 const TRACE = 4000;
 
 export class Listener {
   /** on: { write(from, [{text, at}]), hearing(bool), state('listening'|'reconnecting'|'offline'), fatal(code) } */
-  constructor({ lang, on, Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition, now = () => performance.now(), android = /Android/i.test(globalThis.navigator?.userAgent || '') }) {
-    Object.assign(this, { lang, on, Recognition, now, android, wanted: false, fails: 0, trace: [] });
+  constructor({ lang, on, tape = null, Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition, now = () => performance.now(), android = /Android/i.test(globalThis.navigator?.userAgent || '') }) {
+    Object.assign(this, { lang, on, tape, everHeard: false, Recognition, now, android, wanted: false, fails: 0, trace: [] });
   }
 
   start() {
@@ -30,18 +30,20 @@ export class Listener {
     if ('unspokenPunctuation' in rec) rec.unspokenPunctuation = true;
     const live = () => this.rec === rec;
     let done = 0, heard = false, reason = '', shown = '';
-    this.recycling = false; this.lastNews = this.now();
+    this.recycling = false; this.lastNews = this.now(); this.spokenAt = this.tape?.spoken ?? 0;
 
-    rec.onstart = () => { this.note('start'); if (live()) this.on.state('listening'); };
+    rec.onstart = () => { this.note('start', this.tape ? Math.round(this.tape.delay) : null); if (live()) { this.tape?.play(); this.on.state('listening'); } };
+    rec.onaudioend = () => { if (live()) this.tape?.hold(); };
     rec.onresult = (e) => {
       if (!live()) return;
-      heard = true; this.fails = 0;
+      heard = this.everHeard = true; this.fails = 0;
       const final = [], guess = [];
       while (done < e.results.length && e.results[done].isFinal) final.push(...splitWords(e.results[done++][0].transcript));
       for (let i = done; i < e.results.length; i++) guess.push(...splitWords(e.results[i][0].transcript));
       const text = guess.join(' ');
       this.note(final.length ? 'final' : 'guess', final.length ? [final.join(' '), text] : text);
-      if (final.length || text !== shown) this.lastNews = this.now();
+      if (final.length || text !== shown) { this.lastNews = this.now(); this.spokenAt = this.tape?.spoken ?? 0; this.missed = null; }
+      this.hearing.delay = this.tape?.delay ?? 0;
       shown = text;
       this.hearing.update(final, guess, this.now());
       this.tick();
@@ -50,8 +52,10 @@ export class Listener {
     rec.onend = () => {
       this.note('end');
       if (!live()) return;
-      this.rec = null; clearTimeout(this.force);
+      this.rec = null; clearTimeout(this.force); this.tape?.hold();
       this.flush(); // nothing more is coming for these words, so write them all
+      if (this.tape && !this.everHeard && (FATAL.has(reason) || reason === 'start')) { this.dropTape(reason); reason = ''; }
+      if (this.missed) { this.note('rewind'); this.tape?.rewind(this.missed); this.hearing.rewound(); this.missed = null; }
       if (FATAL.has(reason)) { this.wanted = false; clearInterval(this.clock); this.on.fatal(reason); }
       if (!this.wanted) { clearInterval(this.clock); this.ended?.(); return; }
       // Ending after silence is normal, so start again at once. Only wait if it keeps failing.
@@ -59,18 +63,23 @@ export class Listener {
       if (this.fails > 1) this.on.state(reason === 'network' ? 'offline' : 'reconnecting');
       this.timer = setTimeout(() => this.wanted && this.spawn(), this.fails ? Math.min(250 * 2 ** (this.fails - 1), 5000) : 0);
     };
-    try { rec.start(); } catch { reason = 'start'; rec.onend(); }
+    try { this.tape ? rec.start(this.tape.track) : rec.start(); } catch { reason = 'start'; rec.onend(); }
   }
 
   /** The writer: runs a few times a second, a step behind the listening. */
   tick(all = false) {
     const now = this.now(), out = this.hearing.write(now, all);
-    if (out) this.on.write(out.from, out.words);
+    if (out) { this.note('write', [out.from, out.words.map((w) => w.text).join(' ')]); this.on.write(out.from, out.words); }
     this.on.hearing(this.hearing.waiting > 0);
     if (!this.rec || !this.wanted || this.recycling || this.android) return;
     const open = this.hearing.slots.length, quiet = now - this.lastNews;
-    if (!open && quiet > SILENT) this.recycle('silent');
-    else if (open && (quiet > STUCK || (open > LONG && quiet > BREATH))) this.recycle(quiet > STUCK ? 'stuck' : 'long');
+    if (this.tape) {
+      const fed = this.tape.spoken - this.spokenAt; // speech played since the browser last said anything
+      if (!this.everHeard && fed > 2 * DEAF) { this.dropTape('nothing heard'); this.recycle('no tape'); return; }
+      if (this.everHeard && fed > DEAF && quiet > DEAF) { this.missed = this.lastNews - 1000; this.recycle('deaf'); return; }
+      if (open > LONG && quiet > BREATH) { this.recycle('long'); return; } // safe here: the tape covers the gap
+    }
+    if (open && quiet > STUCK) this.recycle('stuck');
   }
   flush() { this.tick(true); }
 
@@ -80,16 +89,24 @@ export class Listener {
     this.finishUp(this.rec, 1200);
   }
   finishUp(rec, wait) {
+    this.tape?.hold(); // what it hasn't heard yet will be played to the next one
     try { rec.stop(); } catch { rec.onend(); }
     clearTimeout(this.force);
     this.force = setTimeout(() => { if (this.rec === rec) { this.note('forced'); rec.onend(); try { rec.abort(); } catch { /* already gone */ } } }, wait);
   }
 
+  /** This browser won't take the tape, so listen to the microphone directly. */
+  dropTape(why) { this.note('no tape', why); this.tape.hold(); this.tape = null; }
+
   /** Resolves once the last words are in. */
-  stop() {
+  async stop() {
+    if (this.tape) { // let it hear the end of the tape first
+      this.tape.freeze();
+      for (let k = 0; k < 80 && this.tape && (this.tape.delay > 150 || !this.rec || this.recycling); k++) await new Promise((r) => setTimeout(r, 100));
+    }
     this.wanted = false; clearTimeout(this.timer);
-    if (!this.rec) { clearInterval(this.clock); return Promise.resolve(); }
-    return new Promise((resolve) => { this.ended = resolve; this.finishUp(this.rec, 3000); });
+    if (!this.rec) { clearInterval(this.clock); return; }
+    await new Promise((resolve) => { this.ended = resolve; this.finishUp(this.rec, 3000); });
   }
 
   static supported() { return !!(globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition); }
