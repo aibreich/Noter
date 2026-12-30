@@ -69,7 +69,7 @@ export const unit = (v) => {
   let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
   return Float32Array.from(v, (x) => x / n);
 };
-const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+export const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 export const loudness = (pcm) => { let s = 0; for (const x of pcm) s += x * x; return Math.sqrt(s / (pcm.length || 1)); };
 
 /**

@@ -120,6 +120,10 @@ select { height: 2.25rem; border: 1px solid #a9bedb; border-radius: .45rem; back
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; border-radius: .35rem; min-height: 2.75rem; padding: 0 .75rem; }
 .menu button:hover { background: #eaf2fd; }
 .menu label { display: block; padding: .5rem .75rem 0; font-weight: 600; }
+.who-menu { max-width: min(19rem, calc(100vw - 1rem)); }
+.who-menu b { display: block; padding: .5rem .75rem .25rem; }
+.who-menu label { border-top: 1px solid #c9d7ea; margin-top: .35rem; }
+.who-menu #whoMove button { color: var(--voice, var(--ink)); font-weight: 600; }
 .menu input { display: block; width: 100%; min-height: 2.75rem; border: 1px solid #7d8fae; border-radius: .35rem; padding: 0 .6rem; font-weight: 400; margin-top: .25rem; }
 .menu p { margin: .35rem .75rem .6rem; font-size: .875rem; color: var(--quiet); }
 .toast { position: fixed; z-index: 5; top: 1rem; left: 50%; translate: -50%; background: var(--cover-ink); color: #fff; border-radius: .6rem; padding: .7rem 1rem; max-width: calc(100vw - 2rem); width: max-content; }

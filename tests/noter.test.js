@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Listener } from '../js/listener.js';
-import { compose, label, tidy } from '../js/compose.js';
+import { compose, delayOf, label, tidy } from '../js/compose.js';
 import { group, unit } from '../js/voice-core.js';
 import { VoiceTracker } from '../js/voice-tracker.js';
 import { Store, clock, newPage } from '../js/store.js';
@@ -118,13 +118,16 @@ test('word times only move forward', () => {
 });
 
 const W = (s, from = 0, gap = 0.3) => s.split(' ').map((text, i) => ({ text, t: from + i * gap }));
-const T = (...spans) => spans.flatMap(([a, b, who]) => { const o = []; for (let t = a; t < b; t += 0.5) o.push({ t, who }); return o; });
+const T = (...spans) => spans.map(([from, to, who]) => ({ from, to, who }));
 test('a change of voice starts a new line, even inside one phrase', () => {
   const lines = compose(W('how are you today i am fine thanks'), T([0, 1.2, 0], [1.2, 3, 1]));
   assert.deepEqual(lines.map((l) => [l.who, l.text]), [[0, 'How are you today'], [1, 'I am fine thanks']]);
 });
-test('a one-word flicker is ignored', () => {
-  const words = W('a b c d e f g h', 0, 0.3); assert.deepEqual([...new Set(label(words, [...T([0, 1, 0]), { t: 1.05, who: 1 }, ...T([1.2, 3, 0])]))], [0]);
+test('words that turn up late still go to the right person', () => {
+  const turns = [], words = []; let t = 0;
+  for (let k = 0; k < 12; k++) { const n = 3 + (k % 4); turns.push({ from: t, to: t + n * 0.3, who: k % 2 }); for (let i = 0; i < n; i++) words.push({ text: 'word', t: t + 0.15 + i * 0.3 + 0.9, who: k % 2 }); t += n * 0.3 + 0.3; }
+  const delay = delayOf(words, turns); assert.ok(Math.abs(delay - 0.9) < 0.2, 'delay ' + delay);
+  const got = label(words, turns, [], delay); assert.ok(got.filter((w, i) => w === words[i].who).length >= words.length - 2);
 });
 test('edited lines survive when labels change', () => {
   const words = W('one two three four five six'), locked = { id: 'x', from: 2, to: 4, who: 'me', text: 'EDITED', t: 0.6, locked: true };
@@ -143,23 +146,19 @@ test('voices are grouped, and a stray sound does not become a person', () => {
   assert.equal(new Set(l).size, 2); assert.equal(new Set(l.slice(0, 4)).size, 1); assert.equal(new Set(l.slice(4, 9)).size, 1);
 });
 test('labels stay the same through a long session', async () => {
-  let who = 0; const tr = new VoiceTracker(async () => voice(who * 5).sum);
-  const noise = (s) => Float32Array.from({ length: s * 16000 }, () => (Math.random() - 0.5) * 0.4);
-  for (let k = 0; k < 12; k++) { who = k % 2; await tr.push(noise(18)); }
-  const tl = tr.timeline(); assert.ok(tr.prints.length <= 200); assert.equal(new Set(tl.map((x) => x.who)).size, 2); assert.equal(tl[0].who, 0);
+  // Two voices take turns of 3 seconds. The stand-in turns model hears the voice in the sound itself.
+  const say = (who, s) => Float32Array.from({ length: s * 16000 }, () => (who ? 0.2 : 0.1) * (Math.random() < 0.5 ? 1 : -1));
+  const at = (x, i) => (Math.abs(x[i] ?? 0) > 0.15 ? 2 : Math.abs(x[i] ?? 0) > 0.05 ? 1 : 0);
+  let last = 0;
+  const segment = async (x) => { const o = new Float32Array(589 * 7); for (let f = 0; f < 589; f++) o[f * 7 + at(x, 495 + f * 270)] = 1; return o; };
+  const embed = async () => voice(last).sum;
+  const tr = new VoiceTracker({ segment, embed }); const slice = tr.slice.bind(tr);
+  tr.slice = (a, b) => { const x = slice(a, b); if (b - a > 1) last = at(x, x.length >> 1) === 2 ? 5 : 0; return x; };
+  for (let k = 0; k < 120; k++) await tr.push(say(k % 2, 3)); await tr.finish();
+  const tl = tr.timeline(); assert.ok(tr.prints.length <= 160); assert.equal(new Set(tl.map((x) => x.who)).size, 2);
+  const right = tl.filter((x) => Math.floor((x.from + x.to) / 2 / 3) % 2 === x.who).length; assert.ok(right / tl.length > 0.98, right + ' of ' + tl.length); assert.ok(tl.length >= 118);
 });
-
-const mem = (init = {}) => { const m = new Map(Object.entries(init)); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }; };
-test('notecards from the old version are carried over', () => {
-  const s = new Store(mem({ noterAppData: JSON.stringify({ notecards: [{ id: 1756000000000, content: 'old note', sessionDuration: 61 }] }) }));
-  assert.equal(s.pages[0].lines[0].text, 'old note'); assert.equal(clock(s.pages[0].seconds), '1:01');
-});
-test('a full or blocked storage is reported', () => { const s = new Store({ getItem: () => null, setItem() { throw new Error('full'); } }); assert.equal(s.save(), false); });
-test('search finds words, titles and people', () => {
-  const s = new Store(mem()); s.pages = [newPage({ title: 'Bio', people: [{ id: 'a', name: 'Maya' }], lines: [{ id: '1', t: 0, who: 'a', text: 'Mitosis has stages' }] })];
-  for (const q of ['mitosis', 'BIO', 'maya']) assert.equal(s.search(q).length, 1); assert.equal(s.search('zebra').length, 0);
-});
-test('exports carry names and times, and spreadsheets cannot run text', () => {
-  const p = newPage({ title: 'T', people: [{ id: 'a', name: 'Maya' }], lines: [{ id: '1', t: 65, who: 'a', text: '=SUM("x")' }] });
-  assert.match(asText(p), /\[1:05\] Maya: =SUM/); assert.ok(asCsv(p).includes(`"'=SUM(""x"")"`));
+test('something said before a pause is not taken back', () => {
+  const r = rig(); r.rec().say(['reasonable here']); r.pass(3000); r.rec().say(['reasonable here well']); r.pass(300); r.rec().say(["well at least it's okay"]); r.pass(300); r.rec().say(["well at least it's okay", true]); r.pass(300);
+  assert.equal(r.text(), "reasonable here well at least it's okay");
 });

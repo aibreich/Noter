@@ -6,8 +6,9 @@ Writes down what people say, line by line, in a lined notebook. For lectures, me
 
 ## What it does
 
-- Writes as you talk, about a second behind, so words have settled by the time they reach the page.
-- Labels each voice in a conversation. Click a name to rename that person everywhere, or to move one line to someone else.
+- Writes as you talk, two or three seconds behind, so words have settled by the time they reach the page.
+- Labels each voice in a conversation. Click a name to move that line to someone else, or to rename that person everywhere.
+- If two people end up in one line, click between their words and press Enter. Backspace at the start of a line joins it to the one above.
 - Click any line to edit it, even while recording. Highlight the ones that matter.
 - Keeps every page in your browser, with search across all of them.
 - Copies the whole page, or downloads it as text, a spreadsheet or a PDF.
@@ -28,9 +29,15 @@ Browsers stop hearing for a moment whenever speech recognition restarts. In desk
 
 ## How voices are told apart
 
-`js/voice-tracker.js` listens in overlapping 1.5 second windows. A small neural network turns each window into a voiceprint, and similar voiceprints are grouped into people. Groups are worked out again as more is said, so early labels can correct themselves.
+Three steps, all on your device:
 
-On 14 half-minute recordings of real meetings and calls with one to four people, it named the right person for about 92% of the time when one person was talking. The settings were chosen using those same recordings, so expect a little less elsewhere. It struggles with very short replies, people talking over each other, and voices far from the microphone.
+1. **Where the voice changes.** Once a second, a small neural network looks at the last ten seconds of sound and marks each change of voice. `js/voice-tracker.js` cuts the speech there and at pauses.
+2. **Whose voice it is.** A second network turns each piece into a voiceprint, and similar voiceprints are grouped into people. Groups are worked out again as more is said, so early labels can correct themselves.
+3. **Who said which words.** The browser doesn't say when a word was spoken, and words turn up late. `js/compose.js` measures how late, then lays the words over the pieces in order.
+
+On 14 half-minute recordings of real meetings and calls with one to four people, the first two steps named the right person for about 90% of the time when one person was talking. On 12 made-up, fast back-and-forth conversations it was about 91%. With words from a simulated browser, 77 to 85% of the words in those fast conversations went to the right person, depending on how late the words arrived. The settings were chosen using these same recordings, so expect less elsewhere.
+
+It struggles with one-word replies, people talking over each other, similar voices, music, and voices far from the microphone.
 
 ## Privacy
 
@@ -49,5 +56,6 @@ Then open http://localhost:8000. Run the tests with `npm test` (Node 22 or newer
 ## Credits
 
 - Voice model: [WeSpeaker](https://github.com/wenet-e2e/wespeaker) CAM++ trained on VoxCeleb, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed here to 8-bit weights to make it smaller.
+- Voice change model: [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0), converted by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), MIT. License in `models/turns-LICENSE.txt`.
 - [ONNX Runtime Web](https://onnxruntime.ai), MIT.
 - [Shantell Sans](https://shantellsans.com) and Schibsted Grotesk, SIL Open Font License 1.1.

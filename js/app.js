@@ -1,7 +1,7 @@
 import { Store, newPage, uid, clock, wordCount } from './store.js';
 import { Listener, splitWords } from './listener.js';
 import { Voices } from './voices.js';
-import { compose, label } from './compose.js';
+import { compose, label, delayOf, tidy } from './compose.js';
 import { asText, asCsv, download, fileName, heading, nameOf } from './export.js';
 import { Tape } from './tape.js';
 import { VERSION } from './version.js';
@@ -137,7 +137,7 @@ function renderLines() {
     if (name) { if (who) who.textContent = name; else { const b = document.createElement('button'); b.type = 'button'; b.className = 'who'; b.textContent = name; el.querySelector('.by').prepend(b); } } else who?.remove();
     el.querySelector('.who')?.setAttribute('aria-label', `${name}, change who said this`);
     el.querySelector('time').textContent = clock(l.t);
-    el.style.setProperty('--voice', INKS[Math.max(0, page.people.findIndex((p) => p.id === l.who)) % INKS.length]);
+    el.style.setProperty('--voice', ink(l.who));
     el.classList.toggle('star', !!l.star);
     const mark = el.querySelector('.mark'); mark.setAttribute('aria-pressed', !!l.star); mark.setAttribute('aria-label', 'Highlight this line'); mark.title = 'Highlight';
     const said = el.querySelector('.said'); said.setAttribute('aria-label', name ? `${name} said` : 'Line');
@@ -147,6 +147,7 @@ function renderLines() {
   for (const el of box.children) el.classList.toggle('writing', !!session?.hearing && el === last);
   if (session) follow();
 }
+const ink = (id) => INKS[Math.max(0, page.people.findIndex((p) => p.id === id)) % INKS.length];
 const lineOf = (node) => page.lines.find((l) => 'line-' + l.id === node.closest('.line')?.id);
 
 /* ---------- Editing ---------- */
@@ -162,7 +163,43 @@ $('lines').addEventListener('focusout', (e) => {
   l.held = false; plain(e.target, l.text);
   if (!session && !l.text.trim()) removeLine(l); else renderMeta();
 });
-$('lines').addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target.matches('.said')) e.target.blur(); });
+$('lines').addEventListener('keydown', (e) => {
+  if (!e.target.matches('.said') || e.isComposing) return;
+  if (e.key === 'Escape') e.target.blur();
+  else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); splitLine(lineOf(e.target), caret(e.target)); }
+  else if (e.key === 'Backspace' && getSelection().isCollapsed && caret(e.target) === 0 && joinLine(lineOf(e.target))) e.preventDefault();
+});
+/** How many characters come before the cursor. */
+function caret(el) {
+  const s = getSelection(); if (!s.rangeCount || !el.contains(s.anchorNode)) return 0;
+  const r = document.createRange(); r.selectNodeContents(el); r.setEnd(s.getRangeAt(0).startContainer, s.getRangeAt(0).startOffset);
+  return r.toString().length;
+}
+function putCaret(l, at) {
+  const el = $('line-' + l.id)?.querySelector('.said'); if (!el) return;
+  el.focus(); const node = el.firstChild?.firstChild; if (node) getSelection().collapse(node, Math.min(at, node.length));
+}
+/** Enter: what comes after the cursor becomes a new line, by the other person if there's an obvious one. */
+function splitLine(l, at) {
+  const a = l?.text.slice(0, at).trim(), b = l?.text.slice(at).trim(); if (!a || !b) return;
+  const live = l.from !== undefined, share = splitWords(a).length / splitWords(l.text).length, i = page.lines.indexOf(l);
+  if (live && l.to - l.from < 2) return;
+  const cut = live && l.from + Math.min(l.to - l.from - 1, Math.max(1, Math.round((l.to - l.from) * share)));
+  const near = [page.lines[i + 1]?.who, page.lines[i - 1]?.who, ...page.people.map((p) => p.id)].find((w) => w && w !== l.who);
+  const t = live ? session.base + session.words[cut].t : l.t + Math.min(splitWords(a).length * 0.35, ((page.lines[i + 1]?.t ?? Infinity) - l.t) * share);
+  const next = { id: uid(), t, who: (l.who && near) || l.who, text: tidy(b), locked: true };
+  if (live) { next.from = cut; next.to = l.to; l.to = cut; }
+  l.text = a; l.locked = true; page.lines.splice(i + 1, 0, next);
+  $('line-' + l.id).querySelector('.said').blur(); save(); renderLines(); putCaret(next, 0);
+}
+/** Backspace at the start of a line: joins it to the one above. */
+function joinLine(l) {
+  const i = page.lines.indexOf(l), up = page.lines[i - 1]; if (!up || (l.from === undefined) !== (up.from === undefined)) return false;
+  const at = up.text.length + 1;
+  up.text = `${up.text} ${l.text}`.trim(); up.locked = true; up.star ||= l.star; if (l.to !== undefined) up.to = l.to;
+  page.lines.splice(i, 1); editing = null; prune(); save(); renderLines(); putCaret(up, at);
+  return true;
+}
 $('lines').addEventListener('click', (e) => {
   const l = lineOf(e.target); if (!l) return;
   if (e.target.closest('.mark')) { l.star = !l.star; save(); renderLines(); }
@@ -184,9 +221,9 @@ function place(menu, anchor) {
 let whoLine;
 function openWho(l, anchor) {
   whoLine = l; l.held = true; $('whoName').value = nameOf(page, l.who);
-  const move = (label, id) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.onclick = () => { l.who = id ?? addPerson().id; l.locked = true; l.held = false; whoLine = null; prune(); save(); renderLines(); $('whoMenu').hidePopover(); }; return b; };
-  const note = document.createElement('p'); note.textContent = 'Or move only this line to';
-  $('whoMove').replaceChildren(note, ...page.people.filter((p) => p.id !== l.who).map((p) => move(p.name, p.id)), move('Someone new'));
+  const move = (label, id) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; if (id) b.style.setProperty('--voice', ink(id)); b.onclick = () => { l.who = id ?? addPerson().id; l.locked = true; l.held = false; whoLine = null; prune(); save(); renderLines(); $('whoMenu').hidePopover(); }; return b; };
+  $('whoOld').textContent = nameOf(page, l.who);
+  $('whoMove').replaceChildren(...page.people.filter((p) => p.id !== l.who).map((p) => move(p.name, p.id)), move('Someone new'));
   place($('whoMenu'), anchor); $('whoName').select();
 }
 function rename() {
@@ -218,7 +255,7 @@ const elapsed = () => ((session.endedAt ?? performance.now()) - session.origin) 
 function recompose() {
   const s = session; if (!s) return;
   const kept = page.lines.filter((l) => l.from !== undefined && (l.locked || l.held)), old = new Map(page.lines.filter((l) => l.from !== undefined).map((l) => [l.from, l]));
-  const lines = compose(s.words, s.voices ? s.timeline() : null, kept, s.settled).map((l) => {
+  const lines = compose(s.words, s.voices ? s.timeline() : null, kept, s.settled, s.delay).map((l) => {
     if (l.id) return l;
     const was = old.get(l.from);
     let who = null;
@@ -237,14 +274,15 @@ function put(from, words) {
 /** Names can change while there's little to go on. After 20 seconds they hold still until the end. */
 function settle(s) {
   if (!s.voices || s.voices === 'sample') return;
-  const line = s.timeline(); if (!line.length) return;
-  const who = label(s.words, line, s.settled), old = elapsed() - 20;
+  const line = s.timeline(); if (!line.length || !s.words.length) return;
+  s.delay = delayOf(s.words, line, learned);
+  const who = label(s.words, line, s.settled, s.delay), old = elapsed() - 20;
   for (let i = s.settled.length; i < s.words.length && s.words[i].t < old && who[i] !== null; i++) s.settled.push(who[i]);
 }
 function hearing(yes) { if (session && session.hearing !== yes) { session.hearing = yes; $('lines').lastElementChild?.classList.toggle('writing', yes); } }
 
 function begin(over) {
-  session = { words: [], settled: [], who: new Map(), before: [...page.lines], base: page.seconds, origin: performance.now(), voices: false, ...over };
+  session = { words: [], settled: [], delay: 0, who: new Map(), before: [...page.lines], base: page.seconds, origin: performance.now(), voices: false, ...over };
   following = true; pen.times = []; pen.free = 0; render();
   session.tick = setInterval(() => { $('time').textContent = clock(session.base + elapsed()); renderMeta(); }, 500);
   $('time').textContent = clock(session.base);
@@ -276,7 +314,7 @@ async function start() {
       await voices.start(prefs.max, s.mic);
       if (session !== s) { voices.release(); return; }
       s.voices = true; s.origin = voices.startedAt; s.timeline = () => voices.timeline;
-      voices.onchange = () => session === s && recompose();
+      voices.onchange = () => { if (session === s) { settle(s); recompose(); } };
     } catch (e) {
       if (session !== s) return;
       s.origin = performance.now(); lost();
@@ -295,7 +333,7 @@ async function stop() {
   s.stopping = true; s.endedAt = performance.now(); clearTimeout(s.play); render();
   say('Writing the last words');
   await s.listener?.stop();
-  if (s.voices) { say('Checking who said what'); await voices.stop(); if (session === s) { s.settled = []; recompose(); } }
+  if (s.voices) { say('Checking who said what'); await voices.stop(); if (session === s) { s.settled = []; settle(s); s.settled = []; recompose(); if (s.words.length > 80) { learned = s.delay; store.prefs({ ...store.prefs(), delay: learned }); } } }
   if (session === s) finish('');
 }
 function finish(message) {
@@ -330,7 +368,7 @@ function playSample() {
     if (turn >= turns.length) { s.endedAt = performance.now(); s.voices = false; finish(''); return; }
     const [who, words] = turns[turn];
     hearing(true);
-    if (n < words.length) { timeline.push({ t: elapsed(), who }); all.push({ text: words[n++], at: performance.now() }); put(all.length - 1, all.slice(-1)); s.play = setTimeout(step, 130); return; }
+    if (n < words.length) { if (n) timeline.at(-1).to = elapsed(); else timeline.push({ from: elapsed(), to: elapsed(), who }); all.push({ text: words[n++], at: performance.now() }); s.settled.push(who); put(all.length - 1, all.slice(-1)); s.play = setTimeout(step, 130); return; }
     turn++; n = 0; s.play = setTimeout(step, 700);
   };
   s.play = setTimeout(step, 400);
@@ -355,7 +393,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 addEventListener('beforeunload', (e) => { if (session && !session.sample) { session.listener?.flush(); page.seconds = Math.round(session.base + elapsed()); e.preventDefault(); } store.save(); });
 
 /* ---------- Setup ---------- */
-function readPrefs() { return { many: $('setup').elements.mode.value === 'many', max: Number($('max').value), lang: $('lang').value }; }
+let learned = store.prefs().delay; // how late words turn up on this computer, from the last recording
+function readPrefs() { return { many: $('setup').elements.mode.value === 'many', max: Number($('max').value), lang: $('lang').value, delay: learned }; }
 function setUp() {
   const p = store.prefs(), mine = p.lang || LANGS.find(([c]) => c === navigator.language)?.[0] || LANGS.find(([c]) => c.slice(0, 2) === navigator.language.slice(0, 2))?.[0] || 'en-US';
   $('lang').append(...LANGS.map(([c, n]) => new Option(n, c, false, c === mine)));
@@ -372,7 +411,8 @@ function setUp() {
 const testing = location.hostname === 'localhost', LOG = 'noter.testlog';
 function keepLog(s) {
   if (!testing) return;
-  try { localStorage.setItem(LOG, JSON.stringify({ version: VERSION, when: new Date().toISOString(), browser: navigator.userAgent, tape: !!s.listener.tape, labels: !!s.voices, events: s.listener.trace })); } catch { /* no room */ }
+  try { localStorage.setItem(LOG, JSON.stringify({ version: VERSION, when: new Date().toISOString(), browser: navigator.userAgent, tape: !!s.listener.tape, labels: !!s.voices, delay: s.delay, turns: s.voices ? s.timeline().map((x) => [+x.from.toFixed(1), +x.to.toFixed(1), x.who]) : [], words: s.words.map((w) => [w.text, +w.t.toFixed(2)]),
+    lines: page.lines.map((l) => [page.people.findIndex((p) => p.id === l.who), +l.t.toFixed(1), l.text]), origin: Math.round(s.origin), events: s.listener.trace })); } catch { /* no room */ }
 }
 if (testing) {
   $('test').hidden = false; $('testVersion').textContent = 'Test version ' + VERSION;

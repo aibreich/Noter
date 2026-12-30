@@ -53,7 +53,7 @@ export class Hearing {
     const old = this.slots, out = [];
     let i = 0, j = 0;
     for (const [a, b] of [...pairUp(old, said), [old.length, said.length]]) {
-      this.gap(old.slice(i, a), said.slice(j, b), a === old.length, now, final.length > 0 && !guess.length, out, said[b]?.final);
+      this.gap(old.slice(i, a), said.slice(j, b), a === old.length, now, final.length > 0 && !guess.length, out, said[b]?.final, old[a]?.at);
       if (a < old.length) { this.set(old[a], said[b].text, now); old[a].final = said[b].final; out.push(old[a]); }
       i = a + 1; j = b + 1;
     }
@@ -64,12 +64,13 @@ export class Hearing {
   }
 
   /** Words between two matches: heard before (o) and heard now (x). */
-  gap(o, x, atEnd, now, closing, out, settled) {
+  gap(o, x, atEnd, now, closing, out, settled, next = 0) {
     const wrote = o.some((s) => s.written);
     if (!o.length) return this.add(x, now, out);
     if (!x.length) {
       // A phrase that ends a word or two shorter is a correction. Anything longer was dropped, so keep it.
-      if (o.length >= (closing || !atEnd ? 3 : 1)) out.push(...o);
+      // So was anything followed by a real pause, because a correction doesn't wait.
+      if (o.length >= (closing || !atEnd ? 3 : 1) || (wrote && next - o.at(-1).at > 1000)) out.push(...o);
       else for (const s of o) if (s.written) { if (settled) this.set(s, '', now); out.push(s); } // the final version left it out
       return;
     }
