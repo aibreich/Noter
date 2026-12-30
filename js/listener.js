@@ -1,16 +1,26 @@
-// Keeps the browser's speech recognition running for as long as the person wants, and never drops words:
-// whatever was still being guessed at when recognition stops or restarts is kept.
-const LAG = 500; // speech shows up on screen roughly this long after it is said
+// Keeps the browser's speech recognition running for as long as the person wants. It only listens:
+// Hearing works out what was said, and the page is told what to write a moment later.
+import { Hearing, splitWords } from './hearing.js';
+export { splitWords };
+
 const FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported']);
-export const splitWords = (s) => s.trim().split(/\s+/).filter(Boolean);
+const STUCK = 5000; // a guess left hanging this long means the browser has stalled
+const LONG = 45, BREATH = 700; // after this many unsettled words, start fresh at the next short pause
+const SILENT = 20000; // no news at all: probably silence, but a fresh start costs little and rescues a dead session
+const TRACE = 4000;
 
 export class Listener {
-  /** on: { partial(text), words([{text, at}]), state('listening'|'reconnecting'|'offline'), fatal(code) } */
+  /** on: { write(from, [{text, at}]), hearing(bool), state('listening'|'reconnecting'|'offline'), fatal(code) } */
   constructor({ lang, on, Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition, now = () => performance.now(), android = /Android/i.test(globalThis.navigator?.userAgent || '') }) {
-    Object.assign(this, { lang, on, Recognition, now, android, wanted: false, fails: 0 });
+    Object.assign(this, { lang, on, Recognition, now, android, wanted: false, fails: 0, trace: [] });
   }
 
-  start() { this.wanted = true; this.lastWordAt = this.now(); this.spawn(); }
+  start() {
+    this.wanted = true; this.hearing = new Hearing(this.now());
+    this.clock = setInterval(() => this.tick(), 150);
+    this.spawn();
+  }
+  note(kind, detail) { this.trace.push([Math.round(this.now()), kind, detail]); if (this.trace.length > TRACE) this.trace.shift(); }
 
   spawn() {
     const rec = (this.rec = new this.Recognition());
@@ -19,66 +29,67 @@ export class Listener {
     rec.continuous = !this.android; // Android repeats earlier results in continuous mode
     if ('unspokenPunctuation' in rec) rec.unspokenPunctuation = true;
     const live = () => this.rec === rec;
-    let done = 0, seen = new Map(), partial = '', heard = false, reason = '';
+    let done = 0, heard = false, reason = '', shown = '';
+    this.recycling = false; this.lastNews = this.now();
 
-    rec.onstart = () => live() && this.on.state('listening');
+    rec.onstart = () => { this.note('start'); if (live()) this.on.state('listening'); };
     rec.onresult = (e) => {
       if (!live()) return;
       heard = true; this.fails = 0;
-      partial = '';
-      for (let i = done; i < e.results.length; i++) {
-        const text = e.results[i][0].transcript, words = splitWords(text), at = this.now() - LAG;
-        const times = seen.get(i) || [];
-        while (times.length < words.length) times.push(at);
-        seen.set(i, times);
-        if (e.results[i].isFinal && i === done) { this.commit(words, times); seen.delete(i); done++; }
-        else partial += (partial ? ' ' : '') + text.trim();
-      }
-      this.pendingTimes = [...seen.values()].flat();
-      this.on.partial(partial);
+      const final = [], guess = [];
+      while (done < e.results.length && e.results[done].isFinal) final.push(...splitWords(e.results[done++][0].transcript));
+      for (let i = done; i < e.results.length; i++) guess.push(...splitWords(e.results[i][0].transcript));
+      const text = guess.join(' ');
+      this.note(final.length ? 'final' : 'guess', final.length ? [final.join(' '), text] : text);
+      if (final.length || text !== shown) this.lastNews = this.now();
+      shown = text;
+      this.hearing.update(final, guess, this.now());
+      this.tick();
     };
-    rec.onerror = (e) => { if (live()) reason = e.error; };
+    rec.onerror = (e) => { this.note('error', e.error); if (live()) reason = e.error; };
     rec.onend = () => {
+      this.note('end');
       if (!live()) return;
-      if (partial) { const w = splitWords(partial); this.commit(w, this.pendingTimes || []); partial = ''; this.on.partial(''); }
-      this.rec = null;
-      if (FATAL.has(reason)) { this.wanted = false; this.on.fatal(reason); }
-      if (!this.wanted) { this.ended?.(); return; }
+      this.rec = null; clearTimeout(this.force);
+      this.flush(); // nothing more is coming for these words, so write them all
+      if (FATAL.has(reason)) { this.wanted = false; clearInterval(this.clock); this.on.fatal(reason); }
+      if (!this.wanted) { clearInterval(this.clock); this.ended?.(); return; }
       // Ending after silence is normal, so start again at once. Only wait if it keeps failing.
-      this.fails = heard || reason === 'no-speech' ? 0 : this.fails + 1;
+      this.fails = heard || reason === 'no-speech' || this.recycling ? 0 : this.fails + 1;
       if (this.fails > 1) this.on.state(reason === 'network' ? 'offline' : 'reconnecting');
       this.timer = setTimeout(() => this.wanted && this.spawn(), this.fails ? Math.min(250 * 2 ** (this.fails - 1), 5000) : 0);
     };
     try { rec.start(); } catch { reason = 'start'; rec.onend(); }
   }
 
-  commit(words, times) {
-    if (!words.length) return;
-    // The final wording can have more or fewer words than the guesses did, so stretch the times to fit.
-    const n = times.length, end = this.now() - LAG;
-    const out = words.map((text, i) => ({ text, at: n ? times[Math.min(n - 1, Math.round((i * (n - 1)) / Math.max(1, words.length - 1)))] : end }));
-    // Words that all arrived together are spread back over the time they took to say.
-    for (let i = 0; i < out.length; ) {
-      let j = i; while (j < out.length && out[j].at === out[i].at) j++;
-      const from = i ? out[i - 1].at : Math.max(this.lastWordAt, out[i].at - (j - i) * 330), to = out[i].at;
-      for (let k = i; k < j; k++) out[k].at = from + ((to - from) * (k - i + 1)) / (j - i);
-      i = j;
-    }
-    this.lastWordAt = out.at(-1).at;
-    this.on.words(out);
+  /** The writer: runs a few times a second, a step behind the listening. */
+  tick(all = false) {
+    const now = this.now(), out = this.hearing.write(now, all);
+    if (out) this.on.write(out.from, out.words);
+    this.on.hearing(this.hearing.waiting > 0);
+    if (!this.rec || !this.wanted || this.recycling || this.android) return;
+    const open = this.hearing.slots.length, quiet = now - this.lastNews;
+    if (!open && quiet > SILENT) this.recycle('silent');
+    else if (open && (quiet > STUCK || (open > LONG && quiet > BREATH))) this.recycle(quiet > STUCK ? 'stuck' : 'long');
+  }
+  flush() { this.tick(true); }
+
+  /** Asks the browser to finish the phrase, then starts a fresh one. */
+  recycle(why) {
+    this.note('recycle', why); this.recycling = true;
+    this.finishUp(this.rec, 1200);
+  }
+  finishUp(rec, wait) {
+    try { rec.stop(); } catch { rec.onend(); }
+    clearTimeout(this.force);
+    this.force = setTimeout(() => { if (this.rec === rec) { this.note('forced'); rec.onend(); try { rec.abort(); } catch { /* already gone */ } } }, wait);
   }
 
   /** Resolves once the last words are in. */
   stop() {
-    this.wanted = false;
-    clearTimeout(this.timer);
-    if (!this.rec) return Promise.resolve();
-    const rec = this.rec;
-    return new Promise((resolve) => {
-      this.ended = resolve;
-      try { rec.stop(); } catch { rec.onend(); }
-      setTimeout(() => { if (this.rec === rec) { rec.onend(); try { rec.abort(); } catch { /* already gone */ } } }, 3000);
-    });
+    this.wanted = false; clearTimeout(this.timer);
+    if (!this.rec) { clearInterval(this.clock); return Promise.resolve(); }
+    return new Promise((resolve) => { this.ended = resolve; this.finishUp(this.rec, 3000); });
   }
 
   static supported() { return !!(globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition); }

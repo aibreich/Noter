@@ -6,7 +6,7 @@ Writes down what people say, line by line, in a lined notebook. For lectures, me
 
 ## What it does
 
-- Writes as you talk. Words show up in pencil while the browser is still deciding, then in ink once they're final.
+- Writes as you talk, about a second behind, so words are steady by the time they reach the page.
 - Labels each voice in a conversation. Click a name to rename that person everywhere, or to move one line to someone else.
 - Click any line to edit it, even while recording. Highlight the ones that matter.
 - Keeps every page in your browser, with search across all of them.
@@ -19,6 +19,10 @@ Writes down what people say, line by line, in a lined notebook. For lectures, me
 | Chrome or Edge on a computer | Yes | Yes |
 | Safari | Yes, less tested | On a Mac, less tested |
 | Phones | Yes | No, because phones rarely let a page use the microphone twice at once |
+
+## How it keeps up
+
+Listening and writing are separate jobs. `js/listener.js` keeps the browser's speech recognition running and restarts it if it stalls. `js/hearing.js` follows its changing guesses, holds on to words the browser drops, and passes a word on once it has held still. The page then writes it, and never takes a written line back, though a word can still be corrected in place.
 
 ## How voices are told apart
 

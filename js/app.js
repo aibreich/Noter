@@ -1,7 +1,7 @@
 import { Store, newPage, uid, clock, wordCount } from './store.js';
 import { Listener, splitWords } from './listener.js';
 import { Voices } from './voices.js';
-import { compose } from './compose.js';
+import { compose, label } from './compose.js';
 import { asText, asCsv, download, fileName, heading, nameOf } from './export.js';
 import { SAMPLE } from './sample.js';
 
@@ -67,7 +67,7 @@ const closeIndex = () => { document.body.classList.remove('index-open'); $('open
 function open(id) {
   if (session) { toast('Stop writing before you turn the page.'); return false; }
   page = store.get(id) || newPage();
-  $('lines').replaceChildren(); $('pencil').hidden = true; say('');
+  $('lines').replaceChildren(); say('');
   render(); renderPages(); window.scrollTo(0, 0);
   return true;
 }
@@ -91,16 +91,29 @@ function renderMeta() {
 }
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
-function write(el, text, fresh) {
-  const old = el.dataset.text ?? '';
-  if (old === text) return;
-  el.dataset.text = text;
-  if (!fresh || still.matches || !text.startsWith(old)) { plain(el, text); return; }
-  // Keep the words already there and ink in the new ones.
-  const words = text.slice(old.length).match(/\s*\S+/g) || [];
-  words.forEach((w, i) => { const s = document.createElement('span'); s.className = 'w'; s.style.setProperty('--i', Math.min(i, 30)); s.textContent = w; el.append(s); });
+/* The pen writes one word at a time, a little faster when it falls behind. It never rubs a word out. */
+const pen = { times: [], free: 0 };
+function schedule(count) {
+  const now = performance.now();
+  while (pen.times.length < count) {
+    pen.free = Math.max(pen.free, now);
+    pen.times.push(pen.free);
+    pen.free += pen.free - now > 1500 ? 45 : 120;
+  }
+}
+function write(el, l) {
+  const now = performance.now(), wet = session && l.from !== undefined && !l.locked && !still.matches && (pen.times[l.to - 1] ?? 0) + 200 > now;
+  if (!wet) { if (el.dataset.text !== l.text || el.wet) plain(el, l.text); el.wet = false; return; }
+  if (el.dataset.text === l.text && el.wet) return;
+  // Words already on the page stay put; the rest wait for the pen to reach them.
+  const words = l.text.match(/\S+\s*/g) || [], extra = words.length - (l.to - l.from), dry = [];
+  const at = (i) => pen.times[Math.min(l.to - 1, l.from + Math.max(0, i - Math.max(0, extra)))] ?? 0;
+  let i = 0; while (i < words.length && at(i) + 120 < now) dry.push(words[i++]);
+  const parts = dry.length ? [Object.assign(document.createElement('span'), { className: 'hl', textContent: dry.join('') })] : [];
+  for (; i < words.length; i++) { const s = document.createElement('span'); s.className = 'w'; s.style.animationDelay = Math.round(at(i) - now) + 'ms'; s.textContent = words[i]; parts.push(s); }
+  el.replaceChildren(...parts); el.dataset.text = l.text; el.wet = true;
   clearTimeout(el.settle);
-  el.settle = setTimeout(() => { if (el !== document.activeElement) plain(el, el.dataset.text); }, 250 + Math.min(words.length, 30) * 55);
+  el.settle = setTimeout(() => { if (el !== document.activeElement && el.wet) { el.wet = false; plain(el, el.dataset.text); } }, at(words.length - 1) - now + 250);
 }
 function plain(el, text) {
   const s = document.createElement('span'); s.className = 'hl'; s.textContent = text; el.replaceChildren(s); el.dataset.text = text;
@@ -126,9 +139,10 @@ function renderLines() {
     el.classList.toggle('star', !!l.star);
     const mark = el.querySelector('.mark'); mark.setAttribute('aria-pressed', !!l.star); mark.setAttribute('aria-label', 'Highlight this line'); mark.title = 'Highlight';
     const said = el.querySelector('.said'); said.setAttribute('aria-label', name ? `${name} said` : 'Line');
-    if (editing !== l.id) write(said, l.text, !!session);
+    if (editing !== l.id) write(said, l);
     last = el;
   });
+  for (const el of box.children) el.classList.toggle('writing', !!session?.hearing && el === last);
   if (session) follow();
 }
 const lineOf = (node) => page.lines.find((l) => 'line-' + l.id === node.closest('.line')?.id);
@@ -197,12 +211,13 @@ function prune() {
 }
 
 /* ---------- Recording ---------- */
+let lastTrace; // what the browser reported, kept in memory for troubleshooting
 const elapsed = () => ((session.endedAt ?? performance.now()) - session.origin) / 1000;
 
 function recompose() {
   const s = session; if (!s) return;
   const kept = page.lines.filter((l) => l.from !== undefined && (l.locked || l.held)), old = new Map(page.lines.filter((l) => l.from !== undefined).map((l) => [l.from, l]));
-  const lines = compose(s.words, s.voices ? s.timeline() : null, kept).map((l) => {
+  const lines = compose(s.words, s.voices ? s.timeline() : null, kept, s.settled).map((l) => {
     if (l.id) return l;
     const was = old.get(l.from);
     let who = null;
@@ -212,16 +227,24 @@ function recompose() {
   page.lines = [...s.before, ...lines];
   prune(); keep(); save(); renderLines(); renderMeta();
 }
-function heard(words) {
-  if (!session || !words.length) return;
-  words.forEach((w, i) => session.words.push({ text: w.text, t: Math.max(0, (w.at - session.origin) / 1000), end: i === words.length - 1 }));
-  recompose();
+/** Called a step behind the listening, with words that are ready to be written from place `from` on. */
+function put(from, words) {
+  const s = session; if (!s) return;
+  s.words.splice(from, s.words.length, ...words.map((w) => ({ text: w.text, t: Math.max(0, (w.at - s.origin) / 1000) })));
+  schedule(s.words.length); settle(s); recompose();
 }
-function partial(text) { $('pencil').textContent = text; $('pencil').hidden = !text; if (text) follow(); }
+/** Names can change while there's little to go on. After 20 seconds they hold still until the end. */
+function settle(s) {
+  if (!s.voices || s.voices === 'sample') return;
+  const line = s.timeline(); if (!line.length) return;
+  const who = label(s.words, line, s.settled), old = elapsed() - 20;
+  for (let i = s.settled.length; i < s.words.length && s.words[i].t < old && who[i] !== null; i++) s.settled.push(who[i]);
+}
+function hearing(yes) { if (session && session.hearing !== yes) { session.hearing = yes; $('lines').lastElementChild?.classList.toggle('writing', yes); } }
 
 function begin(over) {
-  session = { words: [], who: new Map(), before: [...page.lines], base: page.seconds, origin: performance.now(), voices: false, ...over };
-  following = true; partial(''); render();
+  session = { words: [], settled: [], who: new Map(), before: [...page.lines], base: page.seconds, origin: performance.now(), voices: false, ...over };
+  following = true; pen.times = []; pen.free = 0; render();
   session.tick = setInterval(() => { $('time').textContent = clock(session.base + elapsed()); renderMeta(); }, 500);
   $('time').textContent = clock(session.base);
 }
@@ -249,7 +272,7 @@ async function start() {
     }
   }
   s.listener = new Listener({ lang: prefs.lang, on: {
-    partial, words: heard, fatal,
+    write: (from, words) => session === s && put(from, words), hearing: (x) => session === s && hearing(x), fatal,
     state: (x) => { if (session === s && !s.stopping) say(x === 'listening' ? (s.ready ? 'Listening and labeling voices' : s.voices && !s.lost ? 'Listening. Voice labels will catch up.' : 'Listening') : x === 'offline' ? 'No connection. Trying again.' : 'Reconnecting'); },
   } });
   say('Waiting for the microphone');
@@ -261,7 +284,7 @@ async function stop() {
   s.stopping = true; s.endedAt = performance.now(); clearTimeout(s.play); render();
   say('Writing the last words');
   await s.listener?.stop();
-  if (s.voices) { say('Checking who said what'); await voices.stop(); if (session === s) recompose(); }
+  if (s.voices) { say('Checking who said what'); await voices.stop(); if (session === s) { s.settled = []; recompose(); } }
   if (session === s) finish('');
 }
 function finish(message) {
@@ -270,7 +293,7 @@ function finish(message) {
   if (s.voices) voices.release();
   page.seconds = Math.round(s.base + elapsed());
   const wrote = s.words.length > 0;
-  session = null; partial('');
+  lastTrace = s.listener?.trace; session = null;
   page.lines = page.lines.filter((l) => l.text.trim()).map(({ from, to, locked, held, before, ...l }) => l);
   if (!page.lines.length) page.seconds = 0;
   if (store.get(page.id)) save(true);
@@ -288,14 +311,14 @@ function playSample() {
   const s = session, turns = SAMPLE.turns.map(([who, text]) => [who, splitWords(text)]);
   s.voices = 'sample';
   let turn = 0, n = 0;
+  const all = [];
   const step = () => {
     if (session !== s) return;
     if (turn >= turns.length) { s.endedAt = performance.now(); s.voices = false; finish(''); return; }
     const [who, words] = turns[turn];
-    if (n < words.length) { n++; timeline.push({ t: elapsed(), who }); partial(words.slice(0, n).join(' ')); s.play = setTimeout(step, 110); return; }
-    partial(''); const now = performance.now();
-    heard(words.map((text, i) => ({ text, at: now - (words.length - i) * 100 })));
-    turn++; n = 0; s.play = setTimeout(step, 650);
+    hearing(true);
+    if (n < words.length) { timeline.push({ t: elapsed(), who }); all.push({ text: words[n++], at: performance.now() }); put(all.length - 1, all.slice(-1)); s.play = setTimeout(step, 130); return; }
+    turn++; n = 0; s.play = setTimeout(step, 700);
   };
   s.play = setTimeout(step, 400);
 }
@@ -316,7 +339,7 @@ $('follow').onclick = () => { following = true; $('follow').hidden = true; follo
 let lock;
 const awake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch { /* fine without it */ } };
 document.addEventListener('visibilitychange', () => { if (document.hidden) save(true); else if (session && !session.sample) awake(); });
-addEventListener('beforeunload', (e) => { if (session && !session.sample) { const p = $('pencil').textContent; if (p) heard(splitWords(p).map((text) => ({ text, at: performance.now() }))); page.seconds = Math.round(session.base + elapsed()); e.preventDefault(); } store.save(); });
+addEventListener('beforeunload', (e) => { if (session && !session.sample) { session.listener?.flush(); page.seconds = Math.round(session.base + elapsed()); e.preventDefault(); } store.save(); });
 
 /* ---------- Setup ---------- */
 function readPrefs() { return { many: $('setup').elements.mode.value === 'many', max: Number($('max').value), lang: $('lang').value }; }
@@ -349,6 +372,7 @@ $('downloads').onclick = (e) => {
   const kind = e.target.dataset.get; if (!kind) return; $('downloads').hidePopover();
   if (kind === 'txt') download(fileName(page, 'txt'), 'text/plain', asText(page));
   if (kind === 'csv') download(fileName(page, 'csv'), 'text/csv', asCsv(page));
+  if (kind === 'log') download('noter-test-log.json', 'application/json', JSON.stringify({ browser: navigator.userAgent, events: lastTrace || [] }));
   if (kind === 'print') { const t = document.title; document.title = heading(page); window.print(); document.title = t; }
 };
 $('remove').onclick = () => {
@@ -356,5 +380,6 @@ $('remove').onclick = () => {
   toast(`Deleted “${heading(gone)}”.`, 'Undo', () => { store.pages.splice(at, 0, gone); save(true); if (!session) open(gone.id); else renderPages(); });
 };
 
+if (location.hostname === 'localhost') $('log').hidden = false; // for testing: a record of what the browser heard
 setUp(); render(); renderPages();
 if (store.pages.length) save();

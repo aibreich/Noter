@@ -77,13 +77,11 @@ button { cursor: pointer; }
 .mark:hover path:first-child, .star .mark path:first-child { fill: var(--marker); }
 .line.found { scroll-margin: 30vh; }
 
-/* New words are inked in, left to right */
-.w { animation: ink 55ms linear backwards; animation-delay: calc(var(--i) * 55ms); }
+/* The pen: words are inked in one at a time, and the nib waits at the end while Noter listens ahead */
+.w { display: inline-block; white-space: pre; animation: ink 130ms linear backwards; }
 @keyframes ink { from { clip-path: inset(-20% 100% -20% 0); } to { clip-path: inset(-20% -5% -20% 0); } }
-.w { display: inline-block; white-space: pre; }
 .lines:empty { padding: 0; }
-.pencil { margin: 0 3.75rem 0 calc(var(--gutter) + 1rem); font: 400 1.25rem/var(--line) var(--hand); position: relative; top: .32rem; color: var(--pencil); }
-.pencil::after { content: ""; display: inline-block; width: .16em; height: 1em; background: var(--pencil); margin-left: .2em; vertical-align: -.12em; rotate: 14deg; animation: nib .9s steps(2) infinite; }
+.writing .said::after { content: ""; display: inline-block; width: .16em; height: 1em; background: currentColor; border-radius: 1px; margin-left: .3em; vertical-align: -.12em; rotate: 14deg; animation: nib .9s steps(2) infinite; }
 @keyframes nib { 50% { opacity: .2; } }
 
 /* Before recording */
@@ -147,16 +145,15 @@ select { height: 2.25rem; border: 1px solid #a9bedb; border-radius: .45rem; back
   .said { grid-column: 2 / 4; grid-row: 2; padding: 0 0 0 .75rem; }
   .by:not(:has(button)) ~ .said { grid-column: 2; grid-row: 1; }
   .mark { grid-column: 3; grid-row: 1; }
-  .said, .pencil { font-size: 1.1875rem; }
-  .pencil { margin: 0 .5rem 0 calc(var(--gutter) + .75rem); }
+  .said { font-size: 1.1875rem; }
   .setup { margin-left: calc(var(--gutter) + .75rem); }
   .pick b { display: block; }
   .bar { left: 0; right: 0; padding: 0 .5rem .75rem; }
   .bar-in { flex-wrap: wrap; justify-content: center; } .status { font-size: .875rem; line-height: 1.25; padding: 0 .4rem; }
 }
-@media (prefers-reduced-motion: reduce) { .w, .pencil::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .w, .writing .said::after { animation: none; } }
 @media print {
-  body { display: block; background: none; } .cover, .bar, .actions, .open-index, .mark, .toast, .setup, .pencil, .skip { display: none !important; }
+  body { display: block; background: none; } .cover, .bar, .actions, .open-index, .mark, .toast, .setup, .skip { display: none !important; }
   .paper { margin: 0; padding: 0; background: none; min-height: 0; color: #000; } .page-head { padding: 0; }
   .line { grid-template-columns: 7rem 1fr; break-inside: avoid; margin-bottom: .75rem; } .by { padding: 0 .75rem 0 0; }
   .said, .by button { font-size: 11pt; line-height: 1.5; } .by { line-height: 1.5; } .by time { height: auto; }
